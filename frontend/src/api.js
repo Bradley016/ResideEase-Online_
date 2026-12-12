@@ -17,7 +17,7 @@ export const setUnauthorizedHandler = (handler) => {
 
 async function request(
   path,
-  { method = "GET", body, headers = {}, auth = true, query, signal } = {},
+  { method = "GET", body, headers = {}, auth = true, query, signal, rawBody = false } = {},
 ) {
   const url = new URL(`${BASE_URL}${path}`, window.location.origin);
   if (query) {
@@ -39,11 +39,11 @@ async function request(
     signal,
     headers: {
       Accept: "application/json",
-      ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
+      ...(body !== undefined && !rawBody ? { "Content-Type": "application/json" } : {}),
       ...(auth && token ? { Authorization: `Bearer ${token}` } : {}),
       ...headers,
     },
-    ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+    ...(body !== undefined ? { body: rawBody ? body : JSON.stringify(body) } : {}),
   });
 
   let payload;
@@ -78,9 +78,14 @@ export const api = {
   signIn: (body) =>
     request("/auth/sign-in", { method: "POST", body, auth: false }),
   me: () => request("/auth/me"),
+  updateAdminProfile: (body) =>
+    request("/auth/profile", { method: "PATCH", body }),
   rooms: () => request("/rooms", { auth: false }),
   properties: () => request("/properties"),
   staff: (propertyId) => request("/staff", { query: { propertyId } }),
+  students: () => request("/students"),
+  deleteUser: (id) =>
+    request("/users/" + encodeURIComponent(id), { method: "DELETE" }),
   assignStaffResidence: (id, propertyId) =>
     request("/staff/" + encodeURIComponent(id) + "/residence", {
       method: "PATCH",
@@ -91,8 +96,19 @@ export const api = {
     request("/notifications/" + encodeURIComponent(id) + "/read", {
       method: "PATCH",
     }),
-  addProperty: (name) =>
-    request("/properties", { method: "POST", body: { name } }),
+  addProperty: (name, roomCount) =>
+    request("/properties", { method: "POST", body: { name, roomCount } }),
+  uploadStudentRoster: (file) =>
+    request("/students/roster", {
+      method: "POST",
+      body: file,
+      rawBody: true,
+      headers: {
+        "Content-Type": file.name.toLowerCase().endsWith(".xlsx")
+          ? "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+          : "text/csv",
+      },
+    }),
   addRoom: (propertyId, roomNumber) =>
     request("/rooms", { method: "POST", body: { propertyId, roomNumber } }),
   addStaff: (body) => request("/staff", { method: "POST", body }),

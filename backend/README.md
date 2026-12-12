@@ -18,14 +18,24 @@ UPDATE users SET role = 'admin' WHERE email = 'you@example.com';
 ```
 Admins can then create properties, rooms and staff via the API.
 
+## Residence rooms and student roster
+Add a residence with its total room capacity in the administration page, then upload a CSV or `.xlsx` roster with these columns: `Name`, `Student Number`, `Email`, `Residence`, and `Room Number`. The residence column must match a property name. Keep student numbers as text in Excel to preserve leading zeroes. Uploads register the allocated room labels and replace roster entries for each residence represented in that file. Each room can be allocated to one student.
+
+Student sign-up requires the name, student number, email, residence, and allocated room to match the roster. Run `npm run db:migrate` on an existing installation before using roster uploads.
+
 ## Routes (base: /api/v1)
 | Method | Path | Access |
 |---|---|---|
 | POST | /auth/sign-up, /auth/sign-in | public |
 | GET | /auth/me | any user |
+| PATCH | /auth/profile | admin; requires current password |
 | GET | /rooms | public |
 | POST | /properties, /rooms, /staff | admin |
 | GET | /staff | staff |
+| GET | /students | admin |
+| POST | /students/roster | admin; CSV or `.xlsx` roster upload |
+| DELETE | /users/:id | admin; student or maintenance accounts |
+| POST | /properties | admin; requires name and roomCount |
 | POST | /tickets | any user |
 | GET | /properties | admin; includes residences without rooms |
 | PATCH | /staff/:id/residence | admin |

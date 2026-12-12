@@ -62,7 +62,8 @@ a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible
 :root[data-theme="dark"] :is(.brand strong,.brand-mark,.stat-card strong,.residence-staff-row strong,.detail-info-grid strong,.home-hero-copy h1) { color: var(--ink); }
 :root[data-theme="dark"] :is(.eyebrow,.brand small,.header-nav > a:not(.button),.stat-card .stat-label,.form-grid label,.form-stack label,.filter-bar label,.comment-form label,.detail-description p,.comment-body p,.detail-info-grid small,.field-hint,.ticket-reference,.home-purpose-strip span) { color: var(--muted); }
 :root[data-theme="dark"] :is(.header-nav > a.active:not(.button),.header-nav > a:not(.button):hover,.dashboard-heading h1 span,.home-hero-copy h1 > span,.step-index,.residence-staff-row div > span) { color: var(--primary); }
-:root[data-theme="dark"] :is(.text-button,.text-link,.auth-options a,.auth-switch a,.back-link,.home-text-link,.footer-brand) { color: var(--primary); }
+:root[data-theme="dark"] :is(.text-button,.text-link,.auth-options a,.auth-switch a,.back-link,.home-text-link) { color: var(--primary); }
+:root[data-theme="dark"] .footer-brand { color: #f3f5ef; }
 :root[data-theme="dark"] :is(.avatar,.icon-tile,.ticket-symbol,.empty-state > span,.feature-icon,.visual-icon) { background: var(--accent-soft); color: var(--accent-text); }
 :root[data-theme="dark"] :is(.stat-highlight,.campus-banner,.maintenance-residence-note,.ticket-status-note) { background: var(--accent-soft); color: var(--accent-text); border-color: var(--accent-border); }
 :root[data-theme="dark"] :is(.stat-highlight strong,.stat-highlight .stat-label,.campus-banner p,.campus-banner .eyebrow,.ticket-status-note small) { color: var(--accent-text); }
@@ -71,6 +72,8 @@ a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible
 :root[data-theme="dark"] :is(input,textarea)::placeholder { color: #98a398; }
 :root[data-theme="dark"] .ticket-search input { background: transparent; color: var(--ink); }
 :root[data-theme="dark"] :is(.button-outline,.notification-toggle) { background: var(--surface); color: var(--ink); border-color: var(--line); }
+:root[data-theme="dark"] .account-delete-button { color: #ffb1a8; border-color: #71403b; }
+:root[data-theme="dark"] .account-delete-button:hover { background: #3b2423; }
 :root[data-theme="dark"] :is(.button-outline:hover,.notification-toggle:hover,.ticket-row:hover) { background: var(--surface-hover); }
 :root[data-theme="dark"] .notification-item { color: var(--ink); }
 :root[data-theme="dark"] .notification-unread { background: var(--accent-soft); border-color: var(--accent-border); }

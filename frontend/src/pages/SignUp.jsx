@@ -10,10 +10,12 @@ export default function SignUp() {
   const { signUp } = useAuth();
   const navigate = useNavigate();
   const [rooms, setRooms] = useState([]);
+  const [propertyId, setPropertyId] = useState("");
   const [loadingRooms, setLoadingRooms] = useState(true);
   const [form, setForm] = useState({
     name: "",
     email: "",
+    studentNumber: "",
     password: "",
     roomId: "",
   });
@@ -27,12 +29,17 @@ export default function SignUp() {
       .finally(() => setLoadingRooms(false));
   }, []);
   const change = (e) => setForm({ ...form, [e.target.name]: e.target.value });
+  const residences = [...new Map(rooms.map(room => [
+    String(room.property_id),
+    { id: String(room.property_id), name: room.property_name },
+  ])).values()].sort((a, b) => a.name.localeCompare(b.name));
+  const residenceRooms = rooms.filter(room => String(room.property_id) === propertyId);
   async function submit(e) {
     e.preventDefault();
     setError("");
     setBusy(true);
     try {
-      await signUp({ ...form, roomId: form.roomId });
+      await signUp({ ...form, propertyId, roomId: form.roomId });
       navigate("/dashboard", { replace: true });
     } catch (err) {
       setError(err.message);
@@ -47,7 +54,7 @@ export default function SignUp() {
         <span className="eyebrow">GET STARTED</span>
         <h2>Create account</h2>
         <p className="muted">
-          Connect your account to your residence room to start reporting maintenance issues.
+          Confirm your details against the residence allocation roster to create your account.
         </p>
         <ErrorMessage message={error} />
         <form className="form-stack" onSubmit={submit}>
@@ -59,6 +66,16 @@ export default function SignUp() {
               value={form.name}
               onChange={change}
               required
+            />
+          </label>
+          <label>
+            Student number
+            <input
+              name="studentNumber"
+              value={form.studentNumber}
+              onChange={change}
+              required
+              autoComplete="off"
             />
           </label>
           <label>
@@ -85,28 +102,52 @@ export default function SignUp() {
             />
           </label>
           <label>
-            Your room
+            Residence
             {loadingRooms ? (
-              <LoadingState label="Loading rooms" />
+              <LoadingState label="Loading residences" />
             ) : (
               <select
-                name="roomId"
-                value={form.roomId}
-                onChange={change}
+                value={propertyId}
+                onChange={event => {
+                  setPropertyId(event.target.value);
+                  setForm(previous => ({ ...previous, roomId: "" }));
+                }}
                 required
               >
-                <option value="">Select your residence room</option>
-                {rooms.map((room) => (
-                  <option key={room.id} value={room.id}>
-                    {room.property_name}, {room.room_number}
+                <option value="">Select your residence</option>
+                {residences.map(residence => (
+                  <option key={residence.id} value={residence.id}>
+                    {residence.name}
                   </option>
                 ))}
               </select>
             )}
           </label>
+          <label>
+            Your room
+            <select
+              name="roomId"
+              value={form.roomId}
+              onChange={change}
+              required
+              disabled={loadingRooms || !propertyId}
+            >
+              <option value="">Select your allocated room</option>
+              {residenceRooms.map(room => (
+                <option key={room.id} value={room.id} disabled={!room.available}>
+                  {room.room_number}{room.available ? "" : " · Already taken"}
+                </option>
+              ))}
+            </select>
+          </label>
+          {!loadingRooms && !rooms.length && (
+            <p className="muted" role="status">
+              No rooms are available yet. Contact the residence administrator.
+            </p>
+          )}
           <button
             className="button button-dark button-full"
-            disabled={busy || loadingRooms || !rooms.length}
+            disabled={busy || loadingRooms || !rooms.length || !propertyId || !form.roomId}
           >
             {busy ? "Creating account…" : "Create account"} <span>↗</span>
           </button>

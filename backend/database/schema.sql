@@ -1,6 +1,7 @@
 CREATE TABLE IF NOT EXISTS properties (
   id SERIAL PRIMARY KEY,
-  name TEXT NOT NULL UNIQUE
+  name TEXT NOT NULL UNIQUE,
+  room_count INT NOT NULL DEFAULT 0 CHECK (room_count >= 0)
 );
 
 CREATE TABLE IF NOT EXISTS rooms (
@@ -25,6 +26,14 @@ CREATE TABLE IF NOT EXISTS users (
   popi_consent_at TIMESTAMPTZ,
     
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS student_roster (
+  student_number TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  email TEXT NOT NULL UNIQUE,
+  room_id INT NOT NULL UNIQUE REFERENCES rooms(id) ON DELETE CASCADE,
+  imported_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
 CREATE TABLE IF NOT EXISTS tickets (
