@@ -8,7 +8,7 @@ export default function SignIn() {
   const { signIn } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
-  const [form, setForm] = useState({ email: "", password: "" });
+  const [form, setForm] = useState({ identifier: "", password: "" });
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const change = (e) => setForm({ ...form, [e.target.name]: e.target.value });
@@ -17,8 +17,9 @@ export default function SignIn() {
     setError("");
     setBusy(true);
     try {
-      await signIn(form);
-      navigate(location.state?.from || "/dashboard", { replace: true });
+      const signedInUser = await signIn(form);
+      const destination = signedInUser.role === "admin" ? "/admin" : "/dashboard";
+      navigate(location.state?.from || destination, { replace: true });
     } catch (err) {
       setError(err.message);
     } finally {
@@ -31,16 +32,17 @@ export default function SignIn() {
       <section className="auth-card">
         <span className="eyebrow">YOUR MAINTENANCE WORKSPACE</span>
         <h2>Sign in</h2>
-        <p className="muted">Welcome back. Sign in to view your tickets and maintenance updates.</p>
+        <p className="muted">Students use their student number. Staff and administrators use their generated login number.</p>
         <ErrorMessage message={error} />
         <form className="form-stack" onSubmit={submit}>
           <label>
-            Email address
+            Student number / staff or admin number
             <input
-              type="email"
-              name="email"
-              autoComplete="email"
-              value={form.email}
+              type="text"
+              name="identifier"
+              autoComplete="username"
+              placeholder="e.g. 12345678, ADM-000007, or STAFF-000008"
+              value={form.identifier}
               onChange={change}
               required
             />
@@ -64,7 +66,7 @@ export default function SignIn() {
           </button>
         </form>
         <p className="auth-switch">
-          New to ResideEase? <Link to="/sign-up">Create an account</Link>
+          Students new to ResideEase? <Link to="/sign-up">Create an account</Link>
         </p>
       </section>
     </main>

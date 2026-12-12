@@ -14,6 +14,9 @@ export const signUp = async (req, res, next) => {
   const cleanStudentNumber = typeof studentNumber === 'string'
     ? studentNumber.trim().toLocaleUpperCase('en-US')
     : '';
+  const hasPropertySelection = propertyId !== undefined && propertyId !== null && propertyId !== '';
+  const hasRoomSelection = roomId !== undefined && roomId !== null && roomId !== '';
+  const hasLocationSelection = hasPropertySelection || hasRoomSelection;
   const property = Number(propertyId);
   const room = Number(roomId);
   if (
@@ -25,14 +28,21 @@ export const signUp = async (req, res, next) => {
     password.length < 8 ||
     !cleanStudentNumber ||
     cleanStudentNumber.length > 100 ||
-    !Number.isSafeInteger(property) ||
-    property < 1 ||
-    property > 2147483647 ||
-    !Number.isSafeInteger(room) ||
-    room < 1 ||
-    room > 2147483647
+    hasPropertySelection && (
+      !Number.isSafeInteger(property) ||
+      property < 1 ||
+      property > 2147483647
+    ) ||
+    hasRoomSelection && (
+      !hasPropertySelection ||
+      !Number.isSafeInteger(room) ||
+      room < 1 ||
+      room > 2147483647
+    )
   ) {
-    return next(httpError(400, 'Enter your name, email, student number, password, residence, and room'));
+    return next(httpError(400, hasLocationSelection
+      ? 'Enter your name, email, student number, password, residence, and room'
+      : 'Enter your name, email, student number, and a password of at least 8 characters'));
   }
 
   const client = await pool.connect().catch(next);
@@ -40,41 +50,75 @@ export const signUp = async (req, res, next) => {
   try {
     const hash = await bcrypt.hash(password, 10);
     await client.query('BEGIN');
-    const { rows: rooms } = await client.query(
-      'SELECT id FROM rooms WHERE id=$1 AND property_id=$2 FOR UPDATE',
-      [room, property]
+    const { rows: loginNumberMatches } = await client.query(
+      'SELECT 1 FROM users WHERE upper(login_number)=upper($1) LIMIT 1',
+      [cleanStudentNumber]
     );
-    if (!rooms.length) {
-      throw httpError(400, 'Choose a room in the selected residence');
+    if (loginNumberMatches.length) {
+      throw httpError(409, 'That student number is already assigned as a staff login number. Contact the administrator.');
     }
-
-    const { rows: rosterEntries } = await client.query(
-      `SELECT student_number FROM student_roster
-       WHERE student_number=$1
-         AND email=$2
-         AND lower(regexp_replace(trim(name), '[[:space:]]+', ' ', 'g'))=
-             lower(regexp_replace(trim($3), '[[:space:]]+', ' ', 'g'))
-         AND room_id=$4
-       FOR SHARE`,
-      [cleanStudentNumber, cleanEmail, cleanName, room]
+    let verified = false;
+    let selectedRoom = null;
+    let selectedResidence = hasPropertySelection ? property : null;
+    const { rows: rosterStatus } = await client.query(
+      'SELECT EXISTS(SELECT 1 FROM student_roster) AS available'
     );
-    if (!rosterEntries.length) {
-      throw httpError(403, 'Your details do not match the authorized student roster. Check your name, student number, email, residence, and room with the administrator.');
-    }
+    if (rosterStatus[0].available) {
+      if (!hasPropertySelection || !hasRoomSelection) {
+        throw httpError(400, 'Select your residence and allocated room from the student roster');
+      }
+      const { rows: rooms } = await client.query(
+        'SELECT id FROM rooms WHERE id=$1 AND property_id=$2 FOR UPDATE',
+        [room, property]
+      );
+      if (!rooms.length) {
+        throw httpError(400, 'Choose a room in the selected residence');
+      }
 
-    const { rows: occupied } = await client.query(
-      "SELECT id FROM users WHERE room_id=$1 AND role='student' LIMIT 1",
-      [room]
-    );
-    if (occupied.length) {
-      throw httpError(409, 'This room has already been claimed. Check your residence and room allocation with the administrator.');
+      const { rows: rosterEntries } = await client.query(
+        `SELECT student_number FROM student_roster
+         WHERE student_number=$1
+           AND email=$2
+           AND lower(regexp_replace(trim(name), '[[:space:]]+', ' ', 'g'))=
+               lower(regexp_replace(trim($3), '[[:space:]]+', ' ', 'g'))
+           AND room_id=$4
+         FOR SHARE`,
+        [cleanStudentNumber, cleanEmail, cleanName, room]
+      );
+      if (!rosterEntries.length) {
+        throw httpError(403, 'Your details do not match the authorized student roster. Check your name, student number, email, residence, and room with the administrator.');
+      }
+      const { rows: occupied } = await client.query(
+        "SELECT id FROM users WHERE room_id=$1 AND role='student' LIMIT 1",
+        [room]
+      );
+      if (occupied.length) {
+        throw httpError(409, 'This room has already been claimed. Check your residence and room allocation with the administrator.');
+      }
+      selectedRoom = room;
+      verified = true;
+    } else {
+      if (hasPropertySelection) {
+        const { rows: residences } = await client.query(
+          'SELECT id FROM properties WHERE id=$1',
+          [property]
+        );
+        if (!residences.length) throw httpError(400, 'Choose an existing residence');
+      }
+      if (hasRoomSelection) {
+        const { rows: rooms } = await client.query(
+          'SELECT id FROM rooms WHERE id=$1 AND property_id=$2',
+          [room, property]
+        );
+        if (!rooms.length) throw httpError(400, 'Choose a room in the selected residence');
+      }
     }
 
     const { rows } = await client.query(
-      `INSERT INTO users (name, email, student_number, password_hash, role, room_id)
-       VALUES ($1, $2, $3, $4, 'student', $5)
-       RETURNING id, name, email, student_number, role, room_id`,
-      [cleanName, cleanEmail, cleanStudentNumber, hash, room]
+      `INSERT INTO users (name,email,student_number,password_hash,role,room_id,residence_id,roster_verified)
+       VALUES ($1,$2,$3,$4,'student',$5,$6,$7)
+       RETURNING id,name,email,student_number,role,room_id,residence_id,roster_verified`,
+      [cleanName, cleanEmail, cleanStudentNumber, hash, selectedRoom, selectedResidence, verified]
     );
     await client.query('COMMIT');
     res.status(201).json({ success: true, data: { token: sign(rows[0].id), user: rows[0] } });
@@ -88,15 +132,48 @@ export const signUp = async (req, res, next) => {
 
 export const signIn = async (req, res, next) => {
   try {
-    const { email, password } = req.body;
-    const { rows } = await query('SELECT * FROM users WHERE email = lower($1)', [email ?? '']);
+    const { identifier, password } = req.body;
+    const loginNumber = typeof identifier === 'string'
+      ? identifier.trim().toLocaleUpperCase('en-US')
+      : '';
+    const { rows } = await query(
+      `SELECT * FROM users
+       WHERE upper(student_number)=$1 OR upper(login_number)=$1
+       LIMIT 2`,
+      [loginNumber]
+    );
     const user = rows[0];
-    if (!user || !(await bcrypt.compare(password ?? '', user.password_hash))) {
-      throw httpError(401, 'Invalid email or password');
+    if (rows.length !== 1 || !(await bcrypt.compare(password ?? '', user.password_hash))) {
+      throw httpError(401, 'Invalid student or administrator number, or password');
     }
     const { password_hash, ...safe } = user;
     res.json({ success: true, data: { token: sign(user.id), user: safe } });
   } catch (err) { next(err); }
+};
+
+export const registrationOptions = async (req, res, next) => {
+  try {
+    const [residences, rooms, roster] = await Promise.all([
+      query('SELECT id,name,room_count FROM properties ORDER BY lower(name),name,id'),
+      query(
+        `SELECT r.id,r.room_number,p.id AS property_id,p.name AS property_name,
+                NOT EXISTS (
+                  SELECT 1 FROM users u WHERE u.room_id=r.id AND u.role='student'
+                ) AS available
+         FROM rooms r JOIN properties p ON p.id=r.property_id
+         ORDER BY lower(p.name),p.name,r.room_number`
+      ),
+      query('SELECT EXISTS(SELECT 1 FROM student_roster) AS roster_available'),
+    ]);
+    res.json({
+      success: true,
+      data: {
+        residences: residences.rows,
+        rooms: rooms.rows,
+        rosterAvailable: roster.rows[0].roster_available,
+      },
+    });
+  } catch (error) { next(error); }
 };
 
 export const updateAdminProfile = async (req, res, next) => {
@@ -133,7 +210,7 @@ export const updateAdminProfile = async (req, res, next) => {
     const { rows: updated } = await client.query(
       `UPDATE users SET name=$1,email=$2,password_hash=$3
        WHERE id=$4
-       RETURNING id,name,email,role,room_id,maintenance_property_id`,
+       RETURNING id,name,email,role,room_id,login_number,maintenance_property_id`,
       [name, email, passwordHash, req.user.id]
     );
     await client.query('COMMIT');

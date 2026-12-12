@@ -196,7 +196,7 @@ export default function Dashboard() {
               : "Your maintenance requests, all in one place."}
           </p>
         </div>
-        {!staff && (
+        {!staff && user.roster_verified && (
           <button
             className="button button-dark"
             aria-expanded={showForm}
@@ -212,6 +212,11 @@ export default function Dashboard() {
       </section>
 
       {user.role === "maintenance" && <div className="maintenance-residence-note" role="status">{user.maintenance_property_name ? `Your assigned residence: ${user.maintenance_property_name}` : "Your account has no residence assigned yet. Ask your administrator to link your maintenance account to a residence."}</div>}
+      {user.role === "student" && !user.roster_verified && (
+        <div className="maintenance-residence-note" role="status">
+          Your account is active, but residence verification is pending. You can sign in now; ticket reporting will be available after the administrator uploads the student roster and your details are matched.
+        </div>
+      )}
       <CampusBanner staff={staff} />
       <div
         className={`stats-grid${staff ? " stats-grid-four" : ""}`}

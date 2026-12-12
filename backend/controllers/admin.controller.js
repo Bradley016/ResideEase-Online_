@@ -11,12 +11,21 @@ export const createProperty = async (req, res, next) => {
     if (!name || !Number.isSafeInteger(roomCount) || roomCount < 1 || roomCount > 10000) {
       throw httpError(400, 'Enter a property name and a room count between 1 and 10000');
     }
+    const normalizedName = name.toLocaleLowerCase('en-US');
+    const { rows: existing } = await query(
+      "SELECT id FROM properties WHERE lower(regexp_replace(trim(name), '[[:space:]]+', ' ', 'g'))=$1 LIMIT 1",
+      [normalizedName]
+    );
+    if (existing.length) throw httpError(409, 'A residence with this name already exists');
     const { rows } = await query(
       'INSERT INTO properties (name,room_count) VALUES ($1,$2) RETURNING *',
       [name, roomCount]
     );
     res.status(201).json({ success: true, data: rows[0] });
-  } catch (err) { next(err); }
+  } catch (err) {
+    if (err.code === '23505') return next(httpError(409, 'A residence with this name already exists'));
+    next(err);
+  }
 };
 
 export const createRoom = async (req, res, next) => {
@@ -52,14 +61,30 @@ export const createRoom = async (req, res, next) => {
 };
 
 export const createStaff = async (req,res,next) => {
+  const client = await pool.connect().catch(next);
+  if (!client) return;
   try {
     const {name,email,password,role,propertyId}=req.body;
+    await client.query('BEGIN');
     if (!['maintenance','admin'].includes(role) || typeof name !== 'string' || !name.trim() || typeof email !== 'string' || !email.includes('@') || typeof password !== 'string' || password.length < 8) throw httpError(400,'Enter a name, email, password of at least 8 characters, and a valid staff role');
-    const residence = role === 'maintenance' ? await validateResidence(pool, propertyId) : null;
+    const residence = role === 'maintenance' ? await validateResidence(client, propertyId) : null;
     const hash=await bcrypt.hash(password,10);
-    const {rows}=await query('INSERT INTO users (name,email,password_hash,role,maintenance_property_id) VALUES ($1,lower($2),$3,$4,$5) RETURNING id,name,email,role,maintenance_property_id',[name.trim(),email.trim(),hash,role,residence]);
-    res.status(201).json({success:true,data:rows[0]});
-  } catch(error) {next(error);}
+    const {rows}=await client.query('INSERT INTO users (name,email,password_hash,role,maintenance_property_id) VALUES ($1,lower($2),$3,$4,$5) RETURNING id,name,email,role,maintenance_property_id',[name.trim(),email.trim(),hash,role,residence]);
+    const user = rows[0];
+    const loginNumber = `${role === 'admin' ? 'ADM' : 'STAFF'}-${String(user.id).padStart(6,'0')}`;
+    const {rows:conflicts}=await client.query(
+      'SELECT 1 FROM users WHERE id<>$1 AND upper(student_number)=upper($2) LIMIT 1',
+      [user.id,loginNumber]
+    );
+    if(conflicts.length) throw httpError(409,'Could not generate a unique staff login number. Please try again.');
+    const {rows:updated}=await client.query(
+      'UPDATE users SET login_number=$1 WHERE id=$2 RETURNING id,name,email,role,login_number,maintenance_property_id',
+      [loginNumber,user.id]
+    );
+    await client.query('COMMIT');
+    res.status(201).json({success:true,data:updated[0]});
+  } catch(error) {await client.query('ROLLBACK');next(error);}
+  finally {client.release();}
 };
 
 export const listProperties = async (req,res,next) => {
@@ -106,7 +131,7 @@ export const listStaff = async (req,res,next) => {
     const params=[]; const where=["u.role IN ('maintenance','admin')"];
     if(req.user.role === 'maintenance') {params.push(req.user.id);where.push('u.id=$'+params.length);}
     if(req.query.propertyId) {params.push(positiveId(req.query.propertyId));where.push('u.maintenance_property_id=$'+params.length);where.push("u.role='maintenance'");}
-    const {rows}=await query(`SELECT u.id,u.name,u.email,u.role,u.maintenance_property_id,p.name AS maintenance_property_name FROM users u LEFT JOIN properties p ON p.id=u.maintenance_property_id WHERE ${where.join(' AND ')} ORDER BY u.name`,params);
+    const {rows}=await query(`SELECT u.id,u.name,u.email,u.role,u.login_number,u.maintenance_property_id,p.name AS maintenance_property_name FROM users u LEFT JOIN properties p ON p.id=u.maintenance_property_id WHERE ${where.join(' AND ')} ORDER BY u.name`,params);
     res.json({success:true,data:rows});
   } catch(error) {next(error);}
 };
@@ -114,7 +139,10 @@ export const listStaff = async (req,res,next) => {
 export const listStudents = async (req, res, next) => {
   try {
     const { rows } = await query(
-      "SELECT id,name,email,student_number,created_at FROM users WHERE role='student' ORDER BY name"
+      `SELECT u.id,u.name,u.email,u.student_number,u.roster_verified,u.residence_id,
+              p.name AS residence_name,u.created_at
+       FROM users u LEFT JOIN properties p ON p.id=u.residence_id
+       WHERE u.role='student' ORDER BY u.name`
     );
     res.json({ success: true, data: rows });
   } catch (error) { next(error); }
@@ -233,6 +261,28 @@ export const importStudentRoster = async (req, res, next) => {
         [record.studentNumber, record.name, record.email, roomId]
       );
     }
+
+    await client.query(
+      `UPDATE users
+       SET room_id=NULL,residence_id=NULL,roster_verified=FALSE
+       WHERE role='student'
+         AND room_id IN (
+           SELECT id FROM rooms WHERE property_id=ANY($1::int[])
+         )`,
+      [propertyIds]
+    );
+    await client.query(
+      `UPDATE users u
+       SET room_id=sr.room_id,residence_id=r.property_id,roster_verified=TRUE
+       FROM student_roster sr JOIN rooms r ON r.id=sr.room_id
+       WHERE u.role='student'
+         AND u.student_number=sr.student_number
+         AND lower(u.email)=sr.email
+         AND lower(regexp_replace(trim(u.name), '[[:space:]]+', ' ', 'g'))=
+             lower(regexp_replace(trim(sr.name), '[[:space:]]+', ' ', 'g'))
+         AND r.property_id=ANY($1::int[])`,
+      [propertyIds]
+    );
     await client.query('COMMIT');
     res.json({ success: true, data: { imported: records.length, roomsCreated } });
   } catch (error) {

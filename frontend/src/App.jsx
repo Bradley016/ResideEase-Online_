@@ -24,7 +24,7 @@ export default function App() {
         <Route path="/" element={<Home />} />
         <Route
           path="/sign-in"
-          element={user ? <Navigate to="/dashboard" replace /> : <SignIn />}
+          element={user ? <Navigate to={user.role === "admin" ? "/admin" : "/dashboard"} replace /> : <SignIn />}
         />
         <Route
           path="/sign-up"

@@ -9,9 +9,12 @@ import LoadingState from "../components/LoadingState";
 export default function SignUp() {
   const { signUp } = useAuth();
   const navigate = useNavigate();
+  const [residences, setResidences] = useState([]);
   const [rooms, setRooms] = useState([]);
+  const [rosterAvailable, setRosterAvailable] = useState(false);
   const [propertyId, setPropertyId] = useState("");
   const [loadingRooms, setLoadingRooms] = useState(true);
+  const [roomsFailed, setRoomsFailed] = useState(false);
   const [form, setForm] = useState({
     name: "",
     email: "",
@@ -23,16 +26,22 @@ export default function SignUp() {
   const [busy, setBusy] = useState(false);
   useEffect(() => {
     api
-      .rooms()
-      .then(setRooms)
-      .catch((e) => setError(e.message))
+      .registrationOptions()
+      .then(options => {
+        if (!Array.isArray(options?.residences) || !Array.isArray(options?.rooms)) {
+          throw new Error("The server returned invalid residence registration options.");
+        }
+        setResidences(options.residences);
+        setRooms(options.rooms);
+        setRosterAvailable(Boolean(options.rosterAvailable));
+      })
+      .catch((e) => {
+        setRoomsFailed(true);
+        setError(e.message);
+      })
       .finally(() => setLoadingRooms(false));
   }, []);
   const change = (e) => setForm({ ...form, [e.target.name]: e.target.value });
-  const residences = [...new Map(rooms.map(room => [
-    String(room.property_id),
-    { id: String(room.property_id), name: room.property_name },
-  ])).values()].sort((a, b) => a.name.localeCompare(b.name));
   const residenceRooms = rooms.filter(room => String(room.property_id) === propertyId);
   async function submit(e) {
     e.preventDefault();
@@ -54,7 +63,7 @@ export default function SignUp() {
         <span className="eyebrow">GET STARTED</span>
         <h2>Create account</h2>
         <p className="muted">
-          Confirm your details against the residence allocation roster to create your account.
+          If your details match the uploaded residence roster, your room will be verified. If no roster is uploaded yet, you can still create an account; verification and ticket reporting will wait.
         </p>
         <ErrorMessage message={error} />
         <form className="form-stack" onSubmit={submit}>
@@ -101,53 +110,66 @@ export default function SignUp() {
               required
             />
           </label>
-          <label>
-            Residence
-            {loadingRooms ? (
-              <LoadingState label="Loading residences" />
-            ) : (
-              <select
-                value={propertyId}
-                onChange={event => {
-                  setPropertyId(event.target.value);
-                  setForm(previous => ({ ...previous, roomId: "" }));
-                }}
-                required
-              >
-                <option value="">Select your residence</option>
-                {residences.map(residence => (
-                  <option key={residence.id} value={residence.id}>
-                    {residence.name}
-                  </option>
-                ))}
-              </select>
-            )}
-          </label>
-          <label>
-            Your room
-            <select
-              name="roomId"
-              value={form.roomId}
-              onChange={change}
-              required
-              disabled={loadingRooms || !propertyId}
-            >
-              <option value="">Select your allocated room</option>
-              {residenceRooms.map(room => (
-                <option key={room.id} value={room.id} disabled={!room.available}>
-                  {room.room_number}{room.available ? "" : " · Already taken"}
-                </option>
-              ))}
-            </select>
-          </label>
-          {!loadingRooms && !rooms.length && (
+          {loadingRooms ? (
+            <LoadingState label="Loading residences" />
+          ) : roomsFailed ? (
             <p className="muted" role="status">
-              No rooms are available yet. Contact the residence administrator.
+              Residence availability could not be loaded. Please try again before creating your account.
             </p>
+          ) : residences.length ? (
+            <>
+              <label>
+                Residence
+                <select
+                  value={propertyId}
+                  onChange={event => {
+                    setPropertyId(event.target.value);
+                    setForm(previous => ({ ...previous, roomId: "" }));
+                  }}
+                  required={rosterAvailable}
+                >
+                  <option value="">
+                    {rosterAvailable ? "Select your residence" : "Select your residence (optional)"}
+                  </option>
+                  {residences.map(residence => (
+                    <option key={residence.id} value={residence.id}>
+                      {residence.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              {rosterAvailable ? (
+                <label>
+                  Your room
+                  <select
+                    name="roomId"
+                    value={form.roomId}
+                    onChange={change}
+                    required
+                    disabled={!propertyId}
+                  >
+                    <option value="">Select your allocated room</option>
+                    {residenceRooms.map(room => (
+                      <option key={room.id} value={room.id} disabled={!room.available}>
+                        {room.room_number}{room.available ? "" : " · Already taken"}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              ) : (
+                <div className="maintenance-residence-note" role="status">
+                  The allocation roster is not uploaded yet. You can choose your residence now, but your room will be assigned after the roster is imported.
+                </div>
+              )}
+            </>
+          ) : (
+            <div className="maintenance-residence-note" role="status">
+              No residences are available in the database yet. You can create an account and sign in, then ask the administrator to add the residence and upload the allocation roster.
+            </div>
           )}
           <button
             className="button button-dark button-full"
-            disabled={busy || loadingRooms || !rooms.length || !propertyId || !form.roomId}
+            disabled={busy || loadingRooms || roomsFailed || (rosterAvailable && (!propertyId || !form.roomId))}
           >
             {busy ? "Creating account…" : "Create account"} <span>↗</span>
           </button>

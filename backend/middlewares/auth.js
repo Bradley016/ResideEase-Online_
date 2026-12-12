@@ -10,7 +10,7 @@ export const authorize = async (req, res, next) => {
 
     const { userId } = jwt.verify(token, JWT_SECRET);
     const { rows } = await query(
-      'SELECT u.id,u.name,u.email,u.role,u.room_id,u.maintenance_property_id,p.name AS maintenance_property_name FROM users u LEFT JOIN properties p ON p.id=u.maintenance_property_id WHERE u.id=$1',
+      'SELECT u.id,u.name,u.email,u.role,u.room_id,u.residence_id,u.roster_verified,u.login_number,u.maintenance_property_id,p.name AS maintenance_property_name,rp.name AS residence_name FROM users u LEFT JOIN properties p ON p.id=u.maintenance_property_id LEFT JOIN properties rp ON rp.id=u.residence_id WHERE u.id=$1',
       [userId]
     );
     if (!rows[0]) return res.status(401).json({ success: false, message: 'Unauthorized' });

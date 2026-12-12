@@ -16,6 +16,7 @@ const loadTicket=async(id,user,db=pool,lock=false)=>{
 export const createTicket=async(req,res,next)=>{
   try {
     const {title,description,category,priority='medium'}=req.body;
+    if(req.user.role==='student'&&!req.user.roster_verified)throw httpError(403,'Your account is pending residence verification. You can sign in now, but ticket reporting is available after your details are matched to the student roster.');
     const roomId=isStaff(req.user)?req.body.roomId:req.user.room_id;
     if(typeof title!=='string'||!title.trim()||!category||!roomId) throw httpError(400,'A title, category, and residence room are required');
     if(!PRIORITIES.includes(priority)) throw httpError(400,'Invalid priority');

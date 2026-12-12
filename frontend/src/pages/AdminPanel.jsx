@@ -136,9 +136,9 @@ export default function AdminPanel() {
     if (details.role === "maintenance" && !properties.some(item => item.id === String(details.propertyId))) { fail("staff", "Select the residence this maintenance person will look after."); return; }
     setBusy("staff");
     try {
-      await api.addStaff(details);
+      const created = await api.addStaff(details);
       setStaff(initialStaff);
-      succeed("staff", "Staff account created successfully.");
+      succeed("staff", `${details.role === "admin" ? "Administrator" : "Staff"} account created. Login number: ${created.login_number}`);
       await loadRooms();
     } catch (err) {
       fail("staff", err.message);
@@ -247,6 +247,7 @@ export default function AdminPanel() {
       <section className="panel residence-staff-panel">
         <span className="eyebrow">ADMIN PROFILE</span>
         <h2>Update your profile</h2>
+        {user.login_number && <p className="muted">Administrator number: <strong>{user.login_number}</strong></p>}
         <p className="muted">Confirm your current password to save profile changes. Leave the new password blank to keep your current password.</p>
         <ErrorMessage message={errors.profile} />
         {messages.profile && <div className="alert alert-success" role="status">{messages.profile}</div>}
@@ -349,7 +350,7 @@ export default function AdminPanel() {
           <span className="eyebrow">03 · MAINTENANCE TEAM</span>
           <h2>Create a staff account</h2>
           <p className="muted">
-            Assign each maintenance person to the residence they look after. Administrators can manage all residences.
+            Login numbers are generated automatically. Assign each maintenance person to the residence they look after. Administrators can manage all residences.
           </p>
           <ErrorMessage message={errors.staff} />
           {messages.staff && (
@@ -454,6 +455,7 @@ export default function AdminPanel() {
               <div className="residence-staff-row" key={member.id}>
                 <div>
                   <strong>{member.name}</strong>
+                  {member.login_number && <span>Staff number: {member.login_number}</span>}
                   <small>{member.email}</small>
                   <span>{member.maintenance_property_name || "No residence assigned"}</span>
                 </div>
@@ -487,6 +489,8 @@ export default function AdminPanel() {
                   <strong>{student.name}</strong>
                   <small>{student.email}</small>
                   {student.student_number && <span>Student number: {student.student_number}</span>}
+                  {student.residence_name && <span>Residence: {student.residence_name}</span>}
+                  <span>{student.roster_verified ? "Residence verified" : "Pending residence verification"}</span>
                 </div>
                 <button className="button button-outline button-small account-delete-button" type="button" onClick={() => deleteAccount(student)} disabled={!!busy}>
                   {busy === "delete-" + student.id ? "Deleting…" : "Delete student"}

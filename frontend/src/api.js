@@ -77,6 +77,8 @@ export const api = {
     request("/auth/sign-up", { method: "POST", body, auth: false }),
   signIn: (body) =>
     request("/auth/sign-in", { method: "POST", body, auth: false }),
+  registrationOptions: () =>
+    request("/auth/registration-options", { auth: false }),
   me: () => request("/auth/me"),
   updateAdminProfile: (body) =>
     request("/auth/profile", { method: "PATCH", body }),

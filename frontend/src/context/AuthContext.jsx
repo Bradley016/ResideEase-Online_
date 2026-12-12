@@ -3,6 +3,7 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import { api, clearToken, getToken, saveToken, setUnauthorizedHandler } from '../api';
 
 const AuthContext = createContext(null);
+const IDLE_TIMEOUT_MS = 3 * 60 * 1000;
 export const useAuth = () => useContext(AuthContext);
 
 export function AuthProvider({ children }) {
@@ -59,6 +60,53 @@ export function AuthProvider({ children }) {
       .finally(() => { if (active) setAuthLoading(false); });
     return () => { active = false; };
   }, []);
+
+  useEffect(() => {
+    if (!user) return undefined;
+
+    let idleTimer;
+    let expired = false;
+    let lastActivityAt = Date.now();
+    const expireSession = () => {
+      if (expired) return;
+      expired = true;
+      clearToken();
+      setUser(null);
+      setAuthError('');
+      navigate('/sign-in', { replace: true });
+    };
+    const scheduleExpiry = () => {
+      window.clearTimeout(idleTimer);
+      const remaining = IDLE_TIMEOUT_MS - (Date.now() - lastActivityAt);
+      if (remaining <= 0) {
+        expireSession();
+        return;
+      }
+      idleTimer = window.setTimeout(expireSession, remaining);
+    };
+    const recordActivity = () => {
+      lastActivityAt = Date.now();
+      scheduleExpiry();
+    };
+    const checkAfterVisibilityChange = () => {
+      if (document.visibilityState === 'visible') scheduleExpiry();
+    };
+    const activityEvents = ['pointerdown', 'keydown', 'mousemove', 'touchstart', 'scroll'];
+
+    activityEvents.forEach(eventName =>
+      window.addEventListener(eventName, recordActivity, { passive: true })
+    );
+    document.addEventListener('visibilitychange', checkAfterVisibilityChange);
+    scheduleExpiry();
+
+    return () => {
+      window.clearTimeout(idleTimer);
+      activityEvents.forEach(eventName =>
+        window.removeEventListener(eventName, recordActivity)
+      );
+      document.removeEventListener('visibilitychange', checkAfterVisibilityChange);
+    };
+  }, [user, navigate]);
 
   const authenticate = async (details, method) => {
     const result = await method(details);

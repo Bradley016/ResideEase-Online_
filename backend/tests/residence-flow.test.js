@@ -22,11 +22,21 @@ test('residence assignment, access boundaries, and persistent notifications', as
     // Migration must also work when reapplied to an existing installation.
     await pool.query(readFileSync(new URL('../database/migrations/001-residence-maintenance.sql',import.meta.url),'utf8'));
     await pool.query(readFileSync(new URL('../database/migrations/002-student-roster.sql',import.meta.url),'utf8'));
+    const hash=await bcrypt.hash('test-password',4);
+    const {rows:[admin]}=await pool.query("INSERT INTO users(name,email,password_hash,role) VALUES('Test admin','admin@example.test',$1,'admin') RETURNING id",[hash]);
+    await pool.query(readFileSync(new URL('../database/migrations/003-login-numbers.sql',import.meta.url),'utf8'));
+    admin.login_number=(await pool.query('SELECT login_number FROM users WHERE id=$1',[admin.id])).rows[0].login_number;
+    assert.equal(admin.login_number,`ADM-${String(admin.id).padStart(6,'0')}`,'migration assigns existing administrators a login number');
+    await pool.query("INSERT INTO properties(name,room_count) VALUES('Botlogile',116)");
+    await pool.query(readFileSync(new URL('../database/migrations/004-residence-normalization.sql',import.meta.url),'utf8'));
+    const normalizedResidences=await pool.query(
+      "SELECT id,name FROM properties WHERE lower(trim(name))='botlogile'"
+    );
+    assert.equal(normalizedResidences.rows.length,1,'migration consolidates case-only duplicate properties');
+    assert.equal(normalizedResidences.rows[0].name,'BOTLOGILE','migration preserves the canonical seeded residence name');
     const app=(await import('../app.js')).default;
     server=app.listen(0,'127.0.0.1');await new Promise(resolve=>server.once('listening',resolve));
     const base=`http://127.0.0.1:${server.address().port}/api/v1`;
-    const hash=await bcrypt.hash('test-password',4);
-    const {rows:[admin]}=await pool.query("INSERT INTO users(name,email,password_hash,role) VALUES('Test admin','admin@example.test',$1,'admin') RETURNING id",[hash]);
     const token=id=>jwt.sign({userId:id},process.env.JWT_SECRET);
     const call=async(method,path,user,body,contentType='application/json')=>{
       const headers={};
@@ -42,8 +52,15 @@ test('residence assignment, access boundaries, and persistent notifications', as
       return response.data;
     };
     assert.equal((await call('POST','/properties',admin.id,{name:'Missing capacity'})).status,400);
+    const registrationOptions=await call('GET','/auth/registration-options');
+    assert.equal(registrationOptions.status,200);
+    assert.ok(registrationOptions.data.residences.some(residence=>residence.name.toLowerCase()==='botlogile'),'signup options include properties that do not yet have room rows');
+    assert.equal(registrationOptions.data.rosterAvailable,false);
+    assert.equal((await call('POST','/properties',admin.id,{name:' botlogile ',roomCount:116})).status,409,'case-insensitive duplicate property names are rejected');
     const a=await property('Residence A',2),b=await property('Residence B',1);
-    const properties=await call('GET','/properties',admin.id);assert.equal(properties.data.length,2,'empty residences are listed');
+    const botlogile=await pool.query("SELECT room_count FROM properties WHERE name='BOTLOGILE'");
+    assert.equal(botlogile.rows[0].room_count,116,'BOTLOGILE is seeded with its room capacity');
+    const properties=await call('GET','/properties',admin.id);assert.equal(properties.data.length,3,'empty residences, including the seeded residence, are listed');
     assert.equal(properties.data.find(item=>item.id===a.id).room_count,2);
     const roomA=(await call('POST','/rooms',admin.id,{propertyId:a.id,roomNumber:'101'})).data;
     const roomB=(await call('POST','/rooms',admin.id,{propertyId:b.id,roomNumber:'201'})).data;
@@ -53,8 +70,37 @@ test('residence assignment, access boundaries, and persistent notifications', as
       'Other student,STU002,other@example.test,Residence B,201',
       'Extra student,STU003,extra@example.test,Residence A,B204',
     ].join('\r\n');
+    const signup=async(details)=>call('POST','/auth/sign-up',null,details);
+    const studentResult=await signup({
+      name:'Student',studentNumber:'stu001',email:'student@example.test',password:'test-password',
+      propertyId:a.id,roomId:roomA.id,
+    });
+    assert.equal(studentResult.status,201,'students can create a provisional account before a roster exists, even if they select a room');
+    assert.equal(studentResult.data.user.roster_verified,false);
+    assert.equal(studentResult.data.user.room_id,null);
+    assert.equal(studentResult.data.user.residence_id,a.id,'provisional signup keeps the selected residence');
+    const provisionalSignIn=await call('POST','/auth/sign-in',null,{
+      identifier:' stu001 ',password:'test-password',
+    });
+    assert.equal(provisionalSignIn.status,200,'students can sign in by student number');
+    assert.equal((await call('POST','/auth/sign-in',null,{
+      identifier:'student@example.test',password:'test-password',
+    })).status,401,'email is no longer accepted as the login identifier');
+    assert.equal((await call('POST','/tickets',studentResult.data.user.id,{
+      title:'Pending verification',category:'other',
+    })).status,403,'provisional accounts cannot submit tickets');
     const imported=await call('POST','/students/roster',admin.id,Buffer.from(rosterCsv),'text/csv');
     assert.equal(imported.status,200);assert.deepEqual(imported.data,{imported:3,roomsCreated:1});
+    const verifiedStudent=await pool.query(
+      'SELECT room_id,residence_id,roster_verified FROM users WHERE id=$1',[studentResult.data.user.id]
+    );
+    assert.equal(verifiedStudent.rows[0].room_id,roomA.id,'roster import assigns the matching provisional student room');
+    assert.equal(verifiedStudent.rows[0].residence_id,a.id,'roster import confirms the student residence');
+    assert.equal(verifiedStudent.rows[0].roster_verified,true,'roster import verifies a matching provisional student');
+    assert.equal((await call('GET','/auth/registration-options')).data.rosterAvailable,true,'registration options reflect the uploaded roster');
+    assert.equal((await signup({
+      name:'Unknown student',studentNumber:'STU999',email:'unknown@example.test',password:'test-password',
+    })).status,400,'roster-backed signup requires a residence and allocated room');
     assert.equal((await call('POST','/rooms',admin.id,{propertyId:a.id,roomNumber:'B205'})).status,409,'manual room creation respects the property capacity');
     const duplicateRoomRoster=await call('POST','/students/roster',admin.id,Buffer.from([
       'Name,Student Number,Email,Residence,Room Number',
@@ -68,9 +114,6 @@ test('residence assignment, access boundaries, and persistent notifications', as
       'Two,STU011,two@example.test,Residence B,202',
     ].join('\n')),'text/csv');
     assert.equal(overCapacityRoster.status,400,'roster allocations cannot exceed the property room count');
-    const signup=async(details)=>call('POST','/auth/sign-up',null,details);
-    const studentResult=await signup({name:'Student',studentNumber:'stu001',email:'student@example.test',password:'test-password',propertyId:a.id,roomId:roomA.id});
-    assert.equal(studentResult.status,201,'matching roster data can create an account');
     const student=studentResult.data.user;
     const otherResult=await signup({name:'Other student',studentNumber:'STU002',email:'other@example.test',password:'test-password',propertyId:b.id,roomId:roomB.id});
     assert.equal(otherResult.status,201);
@@ -82,10 +125,22 @@ test('residence assignment, access boundaries, and persistent notifications', as
     const occupiedSignup=await signup({name:'Student',studentNumber:'STU001',email:'student@example.test',password:'test-password',propertyId:a.id,roomId:roomA.id});
     assert.equal(occupiedSignup.status,409,'a room already claimed by a student cannot be claimed again');
     const staff=async(name,propertyId)=>call('POST','/staff',admin.id,{name,email:name+'@example.test',password:'test-password',role:'maintenance',propertyId});
+    const newAdmin=await call('POST','/staff',admin.id,{
+      name:'New Admin',email:'newadmin@example.test',password:'test-password',role:'admin',
+    });
+    assert.equal(newAdmin.status,201);
+    assert.equal(newAdmin.data.login_number,`ADM-${String(newAdmin.data.id).padStart(6,'0')}`);
+    assert.equal((await call('POST','/auth/sign-in',null,{
+      identifier:newAdmin.data.login_number,password:'test-password',
+    })).status,200,'new administrators can sign in with their generated admin number');
     assert.equal((await staff('missing',undefined)).status,400,'maintenance residence required');
     assert.equal((await staff('invalid',9999)).status,400,'invalid residence rejected');
     const workerA=(await staff('workerA',a.id)).data,workerB=(await staff('workerB',b.id)).data;
     assert.equal(workerA.role,'maintenance','admin-created staff is stored with a staff role, not student');
+    assert.equal(workerA.login_number,`STAFF-${String(workerA.id).padStart(6,'0')}`,'maintenance accounts receive generated staff login numbers');
+    assert.equal((await call('POST','/auth/sign-in',null,{
+      identifier:workerA.login_number,password:'test-password',
+    })).status,200,'maintenance can sign in with their generated staff number');
     assert.equal((await pool.query('SELECT role FROM users WHERE id=$1',[workerA.id])).rows[0].role,'maintenance');
     assert.equal((await staff('duplicate',a.id)).status,409,'one maintainer per residence');
     assert.equal((await call('POST','/students/roster',workerA.id,Buffer.from(rosterCsv),'text/csv')).status,403,'roster uploads are admin-only');
@@ -179,11 +234,14 @@ test('residence assignment, access boundaries, and persistent notifications', as
     assert.equal(updatedProfile.data.role,'admin');
     assert.equal(Object.prototype.hasOwnProperty.call(updatedProfile.data,'password_hash'),false);
     const profileSignIn=await call('POST','/auth/sign-in',null,{
-      email:'admin@example.test',password:'updated-password',
+      identifier:admin.login_number,password:'updated-password',
     });
-    assert.equal(profileSignIn.status,200,'new admin password can be used to sign in');
+    assert.equal(profileSignIn.status,200,'admins can sign in with their generated admin number');
     await pool.query('ALTER TABLE properties DROP COLUMN room_count');
+    await pool.query("SELECT setval(pg_get_serial_sequence('properties','id'),1,false)");
     await pool.query(readFileSync(new URL('../database/migrations/002-student-roster.sql',import.meta.url),'utf8'));
+    await pool.query('UPDATE properties SET room_count=1 WHERE id=$1',[a.id]);
+    await pool.query(readFileSync(new URL('../database/migrations/004-residence-normalization.sql',import.meta.url),'utf8'));
     assert.equal((await pool.query('SELECT room_count FROM properties WHERE id=$1',[a.id])).rows[0].room_count,2,'migration backfills capacity from existing room records');
     console.log('Verified residence validation, unique mapping, legacy mapping, per-role ticket access, assignment, unread/read ownership, deduplication, and atomic rollback.');
   } finally {
