@@ -1,0 +1,12 @@
+{
+  "name": "resideease-online",
+  "private": true,
+  "scripts": {
+    "build": "npm --prefix frontend ci --include=dev && npm --prefix frontend run build && npm --prefix backend ci --omit=dev",
+    "start": "npm --prefix backend run db:init && npm --prefix backend start",
+    "dev": "npm --prefix backend run db:init && concurrently --kill-others \"npm --prefix backend run dev\" \"npm --prefix frontend run dev\""
+  },
+  "devDependencies": {
+    "concurrently": "^10.1.0"
+  }
+}

@@ -1,0 +1,96 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {config} from 'dotenv';
+import pg from 'pg';
+import jwt from 'jsonwebtoken';
+import bcrypt from 'bcryptjs';
+
+test('residence assignment, access boundaries, and persistent notifications', async()=>{
+  config({path:process.env.RESIDEEASE_TEST_ENV || '.env'});
+  const originalUrl=process.env.TEST_DATABASE_URL || process.env.DATABASE_URL;
+  assert.ok(originalUrl,'Set TEST_DATABASE_URL or DATABASE_URL for an isolated test schema');
+  const schema=`resideease_test_${process.pid}_${Date.now()}`;
+  const management=new pg.Pool({connectionString:originalUrl});
+  let pool,server;
+  try {
+    await management.query(`CREATE SCHEMA ${schema}`);
+    const url=new URL(originalUrl);url.searchParams.set('options',`-c search_path=${schema}`);
+    process.env.DATABASE_URL=url.toString();process.env.JWT_SECRET='isolated-residence-flow-test-secret';
+    ({pool}=await import('../database/pool.js'));
+    await pool.query(readFileSync(new URL('../database/schema.sql',import.meta.url),'utf8'));
+    // Migration must also work when reapplied to an existing installation.
+    await pool.query(readFileSync(new URL('../database/migrations/001-residence-maintenance.sql',import.meta.url),'utf8'));
+    const app=(await import('../app.js')).default;
+    server=app.listen(0,'127.0.0.1');await new Promise(resolve=>server.once('listening',resolve));
+    const base=`http://127.0.0.1:${server.address().port}/api/v1`;
+    const hash=await bcrypt.hash('test-password',4);
+    const {rows:[admin]}=await pool.query("INSERT INTO users(name,email,password_hash,role) VALUES('Test admin','admin@example.test',$1,'admin') RETURNING id",[hash]);
+    const token=id=>jwt.sign({userId:id},process.env.JWT_SECRET);
+    const call=async(method,path,user,body)=>{
+      const response=await fetch(base+path,{method,headers:{Authorization:`Bearer ${token(user)}`,'Content-Type':'application/json'},...(body?{body:JSON.stringify(body)}:{})});
+      return {status:response.status,...await response.json()};
+    };
+    const property=async name=>(await call('POST','/properties',admin.id,{name})).data;
+    const a=await property('Residence A'),b=await property('Residence B');
+    const properties=await call('GET','/properties',admin.id);assert.equal(properties.data.length,2,'empty residences are listed');
+    const roomA=(await call('POST','/rooms',admin.id,{propertyId:a.id,roomNumber:'101'})).data;
+    const roomB=(await call('POST','/rooms',admin.id,{propertyId:b.id,roomNumber:'201'})).data;
+    const staff=async(name,propertyId)=>call('POST','/staff',admin.id,{name,email:name+'@example.test',password:'test-password',role:'maintenance',propertyId});
+    assert.equal((await staff('missing',undefined)).status,400,'maintenance residence required');
+    assert.equal((await staff('invalid',9999)).status,400,'invalid residence rejected');
+    const workerA=(await staff('workerA',a.id)).data,workerB=(await staff('workerB',b.id)).data;
+    assert.equal((await staff('duplicate',a.id)).status,409,'one maintainer per residence');
+    const {rows:[student]}=await pool.query("INSERT INTO users(name,email,password_hash,role,room_id) VALUES('Student','student@example.test',$1,'student',$2) RETURNING id",[hash,roomA.id]);
+    const {rows:[other]}=await pool.query("INSERT INTO users(name,email,password_hash,role,room_id) VALUES('Other student','other@example.test',$1,'student',$2) RETURNING id",[hash,roomB.id]);
+    const ticketA=(await call('POST','/tickets',student.id,{title:'Leaking tap',category:'plumbing'})).data;
+    const ticketB=(await call('POST','/tickets',other.id,{title:'Broken light',category:'electrical'})).data;
+    assert.deepEqual((await call('GET','/tickets',workerA.id)).data.map(t=>t.id),[ticketA.id]);
+    assert.equal((await call('GET',`/tickets/${ticketB.id}`,workerA.id)).status,403);
+    assert.equal((await call('PATCH',`/tickets/${ticketB.id}`,workerA.id,{status:'resolved'})).status,403);
+    assert.equal((await call('POST',`/tickets/${ticketB.id}/comments`,workerA.id,{body:'Not allowed'})).status,403);
+    assert.equal((await call('POST','/tickets',workerA.id,{title:'Wrong room',category:'other',roomId:roomB.id})).status,403);
+    assert.equal((await call('PATCH',`/tickets/${ticketA.id}`,student.id,{assignedTo:workerA.id})).status,403);
+    assert.equal((await call('PATCH',`/tickets/${ticketA.id}`,workerA.id,{assignedTo:workerA.id})).status,403);
+    assert.equal((await call('PATCH',`/tickets/${ticketA.id}`,admin.id,{assignedTo:workerB.id})).status,400,'wrong residence assignment rejected');
+    assert.equal((await call('PATCH',`/tickets/${ticketA.id}`,admin.id,{assignedTo:admin.id})).status,400,'admin is not a maintenance assignee');
+    const assigned=await call('PATCH',`/tickets/${ticketA.id}`,admin.id,{assignedTo:workerA.id});
+    assert.equal(assigned.status,200);assert.equal(assigned.data.status,'assigned');
+    let notifications=(await call('GET','/notifications',workerA.id)).data;
+    assert.equal(notifications.unread,1);assert.equal(notifications.items[0].ticket_id,ticketA.id);
+    assert.equal((await call('GET','/notifications',workerB.id)).data.items.length,0);
+    assert.equal((await call('PATCH',`/notifications/${notifications.items[0].id}/read`,workerB.id,{})).status,404,'cannot read another staff notification');
+    await call('PATCH',`/tickets/${ticketA.id}`,admin.id,{assignedTo:workerA.id});
+    await call('PATCH',`/tickets/${ticketA.id}`,workerA.id,{status:'in_progress'});
+    assert.equal((await call('GET','/notifications',workerA.id)).data.items.length,1,'no duplicate on unchanged assignment or status update');
+    await call('PATCH',`/notifications/${notifications.items[0].id}/read`,workerA.id,{});
+    notifications=(await call('GET','/notifications',workerA.id)).data;assert.equal(notifications.unread,0);assert.ok(notifications.items[0].read_at);
+    const {rows:[legacy]}=await pool.query("INSERT INTO users(name,email,password_hash,role) VALUES('Legacy','legacy@example.test',$1,'maintenance') RETURNING id",[hash]);
+    assert.equal((await call('GET','/tickets',legacy.id)).data.length,0,'unassigned legacy worker has no residence access');
+    const c=await property('Residence C');
+    assert.equal((await call('PATCH',`/staff/${legacy.id}/residence`,admin.id,{propertyId:c.id})).status,200);
+    assert.equal((await call('PATCH',`/staff/${workerA.id}/residence`,admin.id,{propertyId:null})).status,409,'cannot unlink staff with active tickets');
+    assert.equal((await call('PATCH',`/staff/${legacy.id}/residence`,admin.id,{propertyId:null})).status,200,'can unlink staff with no active tickets');
+    assert.equal((await call('PATCH',`/staff/${workerA.id}/residence`,admin.id,{propertyId:c.id})).status,409,'active tickets prevent moving');
+    await call('PATCH',`/tickets/${ticketA.id}`,admin.id,{assignedTo:null});
+    assert.equal((await call('GET',`/staff?propertyId=${a.id}`,admin.id)).data[0].id,workerA.id);
+    // Atomic failure: notification insert failure must roll back ticket assignment.
+    await pool.query("ALTER TABLE notifications ADD CONSTRAINT fail_test_notifications CHECK (message='deliberately impossible') NOT VALID");
+    assert.equal((await call('PATCH',`/tickets/${ticketA.id}`,admin.id,{assignedTo:workerA.id})).status,500);
+    assert.equal((await call('GET',`/tickets/${ticketA.id}`,admin.id)).data.assigned_to,null,'ticket and notification commit together');
+    await pool.query('ALTER TABLE notifications DROP CONSTRAINT fail_test_notifications');
+    const duplicateRace=await Promise.all([call('PATCH',`/tickets/${ticketA.id}`,admin.id,{assignedTo:workerA.id}),call('PATCH',`/tickets/${ticketA.id}`,admin.id,{assignedTo:workerA.id})]);
+    assert.ok(duplicateRace.every(result=>result.status===200));
+    assert.equal((await call('GET','/notifications',workerA.id)).data.items.length,2,'concurrent identical assignment creates one additional notification');
+    await call('PATCH',`/tickets/${ticketA.id}`,workerA.id,{status:'resolved'});
+    assert.equal((await call('PATCH',`/staff/${workerA.id}/residence`,admin.id,{propertyId:c.id})).status,200);
+    assert.equal((await call('GET','/notifications',workerA.id)).data.items.length,0,'old residence notifications are hidden after moving');
+    assert.equal((await call('GET',`/tickets/${ticketA.id}`,workerA.id)).status,403,'old residence tickets are inaccessible after moving');
+    console.log('Verified residence validation, unique mapping, legacy mapping, per-role ticket access, assignment, unread/read ownership, deduplication, and atomic rollback.');
+  } finally {
+    if(server)await new Promise(resolve=>server.close(resolve));
+    if(pool)await pool.end();
+    await management.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
+    await management.end();
+  }
+});
